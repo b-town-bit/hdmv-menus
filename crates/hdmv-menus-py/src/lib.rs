@@ -133,8 +133,9 @@ impl Disc {
     }
 
     /// A crawl plan: JSON, {"scope", "menus": [{"stream", "path", "reached", "links"}], "titles":
-    /// [{"playlist", "buttons": [{"clip", "pid", "page", "button", "item", "mark"}]}]}, each title's buttons
-    /// best first. scope: "titles" (enough to answer every title), "language" (every menu reached in the
+    /// [{"playlist", "buttons": [{"clip", "pid", "page", "button", "item", "mark"}]}], "unreadable":
+    /// [{"clip", "pid", "playlists", "kind", "error", "os_error"}]}, each title's buttons best first; the
+    /// menu streams that couldn't be decoded, unreadable (kind "read": the disc gave an error). scope: "titles" (enough to answer every title), "language" (every menu reached in the
     /// player's language) or "all" (every menu, every language).
     #[pyo3(signature = (scope = "titles"))]
     fn crawl_json(&self, py: Python<'_>, scope: &str) -> PyResult<String> {

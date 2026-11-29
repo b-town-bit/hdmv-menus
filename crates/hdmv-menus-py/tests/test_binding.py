@@ -125,3 +125,17 @@ def test_a_page_drawn_over_a_picture_of_its_video(disc):
         px = lambda p, x, y: tuple(p.rgba[(y * 1920 + x) * 4:][:4])
         assert (shown.width, shown.height) == (1920, 1080)
         assert px(shown, 10, 20) == px(alone, 10, 20) and px(shown, 12, 20) == (200, 30, 30, 255)
+
+
+def test_a_menu_stream_that_wont_read_is_kept_and_in_the_crawl_plan(disc, tmp_path):
+    """A clip that couldn't be read: the same error asked again, nothing read (a drive takes minutes to give up on a
+    damaged stretch), and the plan tells of it."""
+    assert disc.crawl()["unreadable"] == []
+    with pytest.raises(OSError):
+        disc.menu("00099")
+    (tmp_path / "BDMV" / "STREAM" / "00099.m2ts").write_bytes(b"\0" * 6144)    # (there now: still the error kept)
+    with pytest.raises(OSError):
+        disc.menu("00099")
+    [got] = disc.crawl()["unreadable"]
+    assert (got["clip"], got["pid"], got["kind"]) == ("00099", 0x1400, "read")
+    assert got["os_error"] and got["error"]

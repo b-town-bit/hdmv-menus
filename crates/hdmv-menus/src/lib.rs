@@ -65,6 +65,48 @@ pub struct Disc {
     explored_all: OnceCell<Vec<Reached>>,
     /// Menus decoded, kept: one in a film's own stream is read through to its first whole menu, seconds.
     decoded: RefCell<BTreeMap<(String, u16), Menu>>,
+    /// Menu streams that couldn't be decoded, kept too: a drive retrying a damaged stretch takes minutes to
+    /// give up on it each time (Hitch's pop-up, 00039, a CRC error after 82 s, asked for again by each step).
+    failed: RefCell<BTreeMap<(String, u16), Unreadable>>,
+}
+
+/// A menu stream that couldn't be decoded (Disc::unreadable), and why: `kind` "read" (the disc gave an error:
+/// a damaged or dirty stretch, `os_error` its system error code where there is one), "format" (not what it
+/// should be) or "decrypt". `playlists`: those naming the stream (MenuStream's): the titles whose menu it is
+/// (Hitch's film, 00034, its pop-up in a clip of its own, 00039).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unreadable {
+    pub clip: String,
+    pub pid: u16,
+    pub playlists: Vec<String>,
+    pub kind: &'static str,
+    pub error: String,
+    pub os_error: Option<i32>,
+    #[serde(skip)]
+    io_kind: Option<std::io::ErrorKind>,
+}
+
+impl Unreadable {
+    fn of(clip: &str, pid: u16, playlists: Vec<String>, e: &Error) -> Unreadable {
+        let (kind, os_error, io_kind) = match e {
+            Error::Io(io) => ("read", io.raw_os_error(), Some(io.kind())),
+            Error::Format(_) => ("format", None, None),
+            Error::Decrypt(_) => ("decrypt", None, None),
+        };
+        Unreadable { clip: clip.to_string(), pid, playlists, kind, error: e.to_string(), os_error, io_kind }
+    }
+
+    /// The error again, as it was: the same system error code, or kind and words.
+    fn error(&self) -> Error {
+        match self.kind {
+            "read" => Error::Io(match self.os_error {
+                Some(code) => std::io::Error::from_raw_os_error(code),
+                None => std::io::Error::new(self.io_kind.unwrap_or(std::io::ErrorKind::Other), self.error.clone()),
+            }),
+            "decrypt" => Error::Decrypt(self.error.clone()),
+            _ => Error::Format(self.error.clone()),
+        }
+    }
 }
 
 /// How a menu stream was reached exploring the disc (Disc::explore), and the state it shows in.
@@ -176,6 +218,7 @@ impl Disc {
             explored: OnceCell::new(),
             explored_all: OnceCell::new(),
             decoded: RefCell::new(BTreeMap::new()),
+            failed: RefCell::new(BTreeMap::new()),
         })
     }
 
@@ -184,21 +227,46 @@ impl Disc {
         navigation::menus(&self.root)
     }
 
-    /// One menu stream decoded (once: kept, for the next ask). A menu in a clip of a film's size (JUMP_FROM) looked
-    /// for at its chapters first (Disc::menu_at_chapters), else read from the clip's start to its first whole menu.
+    /// One menu stream decoded (once: kept, for the next ask; a failure kept too, Disc::unreadable, and given
+    /// again without reading). A menu in a clip of a film's size (JUMP_FROM) looked for at its chapters first
+    /// (Disc::menu_at_chapters), else read from the clip's start to its first whole menu.
     pub fn menu(&self, clip: &str, pid: u16) -> Result<Menu> {
         let key = (clip.to_string(), pid);
         if let Some(menu) = self.decoded.borrow().get(&key) {
             return Ok(menu.clone());
         }
+        if let Some(failed) = self.failed.borrow().get(&key) {
+            return Err(failed.error());
+        }
+        match self.decode(clip, pid) {
+            Ok(menu) => {
+                self.decoded.borrow_mut().insert(key, menu.clone());
+                Ok(menu)
+            }
+            Err(e) => {
+                let playlists = (self.menus().unwrap_or_default().into_iter())
+                    .find(|s| s.clip == clip && s.pid == pid)
+                    .map(|s| s.playlists)
+                    .unwrap_or_default();
+                self.failed.borrow_mut().insert(key, Unreadable::of(clip, pid, playlists, &e));
+                Err(e)
+            }
+        }
+    }
+
+    fn decode(&self, clip: &str, pid: u16) -> Result<Menu> {
         let path = stream::clip_path(&self.root, clip);
         let segments = match self.menu_at_chapters(clip, pid, &path) {
             Some(segments) => segments,
             None => stream::menu_segments(&path, pid, self.decrypt.as_deref())?,
         };
-        let menu = Menu::from_segments(&segments)?;
-        self.decoded.borrow_mut().insert(key, menu.clone());
-        Ok(menu)
+        Menu::from_segments(&segments)
+    }
+
+    /// The menu streams asked for (Disc::menu) that couldn't be decoded, in clip and PID order: what a caller
+    /// can tell its user of a disc that won't read in places.
+    pub fn unreadable(&self) -> Vec<Unreadable> {
+        self.failed.borrow().values().cloned().collect()
     }
 
     /// A menu carried in a film's clip, found where a player may jump in, not by reading the film from its start: a
@@ -359,5 +427,36 @@ impl Disc {
             lang: String::new(),
             playlists: vec![],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_menu_stream_that_wont_decode_is_kept_and_never_read_again() {
+        let dir = std::env::temp_dir().join(format!("hdmv-menus-unreadable-{}", std::process::id()));
+        let streams = dir.join("BDMV").join("STREAM");
+        std::fs::create_dir_all(&streams).unwrap();
+        // (not a transport stream: a format error)
+        std::fs::write(streams.join("00002.m2ts"), vec![0u8; 6144]).unwrap();
+        let disc = Disc::open(&dir, None).unwrap();
+        assert!(matches!(disc.menu("00001", 0x1400), Err(Error::Io(_)))); // (no such clip: a read error)
+        assert!(matches!(disc.menu("00002", 0x1400), Err(Error::Format(_))));
+        // the clip there now, as a drive that's done retrying would have it: still the error kept, nothing read
+        std::fs::write(streams.join("00001.m2ts"), vec![0u8; 6144]).unwrap();
+        match disc.menu("00001", 0x1400) {
+            Err(Error::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("not the error kept: {:?}", other.map(|_| ())),
+        }
+        let got = disc.unreadable();
+        assert_eq!(
+            got.iter().map(|u| (u.clip.as_str(), u.pid, u.kind)).collect::<Vec<_>>(),
+            [("00001", 0x1400, "read"), ("00002", 0x1400, "format")]
+        );
+        assert!(got[0].os_error.is_some() && got[1].os_error.is_none() && !got[1].error.is_empty());
+        assert_eq!(disc.crawl(Scope::Titles).unreadable, got); // (the plan tells of every one so far)
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -125,7 +125,7 @@ class Disc:
         return json.loads(self._native.menus_json())
 
     def menu(self, clip, pid=0x1400):
-        """One menu stream, decoded."""
+        """One menu stream, decoded. One that couldn't be is kept too: asked again, the same error, nothing read."""
         return Menu(self._native.menu(clip, pid))
 
     def read_clip(self, clip, offset=0, length=16 << 20):
@@ -149,7 +149,11 @@ class Disc:
 
     def crawl(self, scope="titles"):
         """A crawl plan, nothing read off a picture: {"scope", "menus": [{"stream", "path", "reached",
-        "links"}], "titles": [{"playlist", "buttons": [{"clip", "pid", "page", "button", "item", "mark"}]}]}.
+        "links"}], "titles": [{"playlist", "buttons": [{"clip", "pid", "page", "button", "item", "mark"}]}],
+        "unreadable": [{"clip", "pid", "playlists", "kind", "error", "os_error"}]}.
+        unreadable: the menu streams that couldn't be decoded on the way, each kept by the disc (not read again):
+        kind "read" (the disc gave an error, a damaged or dirty stretch; os_error its system code), "format"
+        or "decrypt".
         Each title's buttons come best first (one starting it, on a list of such, in a menu reached
         sooner): read the first, and go on down only if that fails. scope: "titles" (the menus reached
         in the player's language that play a title), "language" (every menu reached in it) or "all"

@@ -242,10 +242,12 @@ pub unsafe extern "C" fn hdmv_disc_explore_json(disc: *const HdmvDisc) -> *mut c
 }
 
 /// A crawl plan, as JSON: `{"scope", "menus": [{"stream", "path", "reached", "links"}], "titles":
-/// [{"playlist", "buttons": [{"clip", "pid", "page", "button", "item", "mark"}]}]}`, each title's buttons
-/// best first (read the first; the next only if that fails). `scope`: "titles" (enough to answer every
-/// title), "language" (every menu reached in the player's language) or "all" (every menu, every
-/// language). Free with hdmv_string_free; NULL on failure.
+/// [{"playlist", "buttons": [{"clip", "pid", "page", "button", "item", "mark"}]}], "unreadable":
+/// [{"clip", "pid", "playlists", "kind", "error", "os_error"}]}`, each title's buttons best first (read the
+/// first; the next only if that fails); the menu streams that couldn't be decoded, unreadable (kind "read":
+/// the disc gave an error, os_error its code; playlists, those naming the stream). `scope`: "titles"
+/// (enough to answer every title), "language" (every menu reached in the player's language) or "all"
+/// (every menu, every language). Free with hdmv_string_free; NULL on failure.
 ///
 /// # Safety
 /// `disc` must come from hdmv_disc_open; `scope` must be a NUL-terminated string.

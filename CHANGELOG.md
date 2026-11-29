@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A menu stream that couldn't be decoded is kept by the disc, like one that could: asked for again (by
+  `explore`, then `crawl`), the same error comes back, nothing read. Hitch's pop-up menu, in a clip on a
+  damaged stretch of the disc: a CRC error after 82 s, then read again by each step; its menus took 125 s to
+  work out, most of it waiting on the drive.
+- A crawl plan lists those streams, `unreadable`: each one's clip, PID, kind (`read`: the disc gave an error;
+  `format`; `decrypt`), the error and its system code (`os_error`). `Disc::unreadable` has them too.
+
 ## 0.1.4 (2026-11-20)
 
 - A menu carried in a film's own clip (512 MB or more) is looked for at its chapters before the film is read from
