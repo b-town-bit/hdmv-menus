@@ -76,6 +76,8 @@ pub struct Crawl {
     pub menus: Vec<CrawlMenu>,
     /// Every title a button of them plays, by playlist number; each one's buttons best first.
     pub titles: Vec<TitleButtons>,
+    /// The menu streams that couldn't be decoded on the way (Disc::unreadable).
+    pub unreadable: Vec<crate::Unreadable>,
 }
 
 /// A button's rank among those playing its title, lower first (rank).
@@ -149,7 +151,7 @@ impl Disc {
         // (the menus in the order they're reached: the shorter way first)
         menus.sort_by_key(|m| (!m.reached, m.path.len()));
         let titles = rank(&menus);
-        Crawl { scope, menus, titles }
+        Crawl { scope, menus, titles, unreadable: self.unreadable() }
     }
 }
 

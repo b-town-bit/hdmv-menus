@@ -63,7 +63,16 @@ for t in plan["titles"]:
     best = t["buttons"][0]          # {"clip", "pid", "page", "button", "item", "mark"}
 ```
 
-A decoded menu is kept by the disc, so asking for it again (or crawling again) costs nothing.
+A decoded menu is kept by the disc, so asking for it again (or crawling again) costs nothing. So is a menu
+stream that couldn't be decoded: asked again, it gives the same error without reading. A drive retrying a
+damaged or dirty stretch can take minutes to give up each time. The plan lists those under `unreadable`, so a
+program can tell its user the disc won't read in places:
+
+```python
+for u in plan["unreadable"]:    # {"clip", "pid", "playlists", "kind": "read" | "format" | "decrypt", "error", "os_error"}
+    if u["kind"] == "read":
+        print("couldn't read clip", u["clip"], "-", u["error"])
+```
 
 ### A menu as a player shows it
 
