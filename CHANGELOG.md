@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (2026-11-30)
 
 - A menu stream that couldn't be decoded is kept by the disc, like one that could: asked for again (by
   `explore`, then `crawl`), the same error comes back, nothing read. Hitch's pop-up menu, in a clip on a
