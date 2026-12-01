@@ -29,8 +29,9 @@ pub enum Outcome {
     /// A playlist plays (from a play item, or a mark, when given); `title` and `object`: the title it's
     /// played in (the last gone to), and the program that played it.
     Play { playlist: u32, item: Option<u32>, mark: Option<u32>, title: Option<u32>, object: Option<u16> },
-    /// Playback moves within the playlist already playing (to a play item, or a mark).
-    Link { item: Option<u32>, mark: Option<u32> },
+    /// Playback moves within the playlist already playing (to a play item, or a mark); `playlist`: that
+    /// playlist, when one is (a pop-up's buttons: the one it shows over).
+    Link { playlist: Option<u32>, item: Option<u32>, mark: Option<u32> },
     /// The menu turns to a page, or selects a button on it (either may be left as it is: None).
     Page { page: Option<u32>, button: Option<u32> },
     /// The pop-up menu closes.
@@ -250,8 +251,16 @@ impl Machine {
                         _ => play(dst, None, None),
                     };
                 }
-                "LinkPI" => return Outcome::Link { item: Some(dst), mark: None },
-                "LinkMK" => return Outcome::Link { item: None, mark: Some(dst) },
+                "LinkPI" | "LinkMK" => {
+                    // (the player's play item, or chapter, moved to, as for a playlist started there)
+                    let (item, mark) = if c.op == "LinkPI" { (Some(dst), None) } else { (None, Some(dst)) };
+                    if c.op == "LinkPI" {
+                        self.psr[7] = dst;
+                    } else {
+                        self.psr[5] = dst + 1;
+                    }
+                    return Outcome::Link { playlist: self.playing, item, mark };
+                }
                 "SetButtonPage" => {
                     let (b_given, b) = self.system(&c, false);
                     let (p_given, p) = self.system(&c, true);
@@ -593,6 +602,22 @@ mod tests {
         let b = button(1, vec![set(4076, 2), call_title(4076)]);
         assert!(matches!(m.press(0, &b), Outcome::Play { playlist: 71, .. }));
         assert_eq!(m.played_after(71), vec![72, 73, 120]); // (the menu's loop once: then it comes round again)
+    }
+
+    #[test]
+    fn a_jump_within_the_playlist_playing_says_which_playlist() {
+        // a pop-up's Episodes buttons (Pushing Daisies'): each moves the Play All under it to an episode's
+        // first mark, LinkMK 7
+        let objects = vec![object(vec![play_value(4)])];
+        let index = Index { first_play: Entry::Hdmv { object: 0 }, top_menu: Entry::None, titles: vec![] };
+        let mut m = Machine::new(Arc::new(Programs { index: Some(index), objects }));
+        let b = button(3, vec![cmd([0x22, 0x85, 0, 0], 7, 0)]);
+        assert_eq!(m.clone().press(3, &b), Outcome::Link { playlist: None, item: None, mark: Some(7) });
+        assert!(m.show(&[4]));
+        assert_eq!(m.press(3, &b), Outcome::Link { playlist: Some(4), item: None, mark: Some(7) });
+        assert_eq!(m.psr[5], 8); // (the player on that chapter)
+        let to_item = button(4, vec![cmd([0x22, 0x84, 0, 0], 2, 0)]);
+        assert_eq!(m.press(3, &to_item), Outcome::Link { playlist: Some(4), item: Some(2), mark: None });
     }
 
     #[test]

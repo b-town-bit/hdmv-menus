@@ -74,7 +74,8 @@ pub struct Crawl {
     pub scope: Scope,
     /// The menus to look at, in the order they're reached.
     pub menus: Vec<CrawlMenu>,
-    /// Every title a button of them plays, by playlist number; each one's buttons best first.
+    /// Every title a button of them plays, by playlist number, a jump within the playlist playing included;
+    /// each one's buttons best first.
     pub titles: Vec<TitleButtons>,
     /// The menu streams that couldn't be decoded on the way (Disc::unreadable).
     pub unreadable: Vec<crate::Unreadable>,
@@ -82,6 +83,16 @@ pub struct Crawl {
 
 /// A button's rank among those playing its title, lower first (rank).
 type Rank = (bool, usize, usize, usize, usize);
+
+/// What a button plays, if anything: (playlist, play item, mark). A playlist started, or the one playing moved
+/// within (a pop-up's Episodes or Scenes buttons, over the playlist they jump into: Pushing Daisies' Play All).
+pub fn plays(outcome: &Outcome) -> Option<(u32, Option<u32>, Option<u32>)> {
+    match *outcome {
+        Outcome::Play { playlist, item, mark, .. } => Some((playlist, item, mark)),
+        Outcome::Link { playlist: Some(playlist), item, mark } => Some((playlist, item, mark)),
+        _ => None,
+    }
+}
 
 /// Whether a play starts at its title's beginning (not a chapter, or a play item, further in).
 fn from_start(item: Option<u32>, mark: Option<u32>) -> bool {
@@ -96,7 +107,7 @@ pub fn rank(menus: &[CrawlMenu]) -> Vec<TitleButtons> {
     let mut share: BTreeMap<(usize, u8), (usize, usize)> = BTreeMap::new();
     for (mi, m) in menus.iter().enumerate() {
         for l in &m.links {
-            if let Outcome::Play { item, mark, .. } = l.outcome {
+            if let Some((_, item, mark)) = plays(&l.outcome) {
                 let e = share.entry((mi, l.page)).or_default();
                 e.0 += usize::from(from_start(item, mark));
                 e.1 += 1;
@@ -106,7 +117,7 @@ pub fn rank(menus: &[CrawlMenu]) -> Vec<TitleButtons> {
     let mut by: BTreeMap<u32, Vec<(Rank, Place)>> = BTreeMap::new();
     for (mi, m) in menus.iter().enumerate() {
         for (bi, l) in m.links.iter().enumerate() {
-            if let Outcome::Play { playlist, item, mark, .. } = l.outcome {
+            if let Some((playlist, item, mark)) = plays(&l.outcome) {
                 let (starts, all) = share[&(mi, l.page)];
                 // (out of 1000: the share of a page's buttons that start their title, lower first, inverted)
                 let scenes = 1000 - starts * 1000 / all.max(1);
@@ -132,7 +143,8 @@ pub fn rank(menus: &[CrawlMenu]) -> Vec<TitleButtons> {
 
 impl Disc {
     /// A crawl plan of this scope: the menus to look at (each pressed in the state it shows in) and every
-    /// title's buttons, best first. Titles: the menus reached in the player's language that play a title;
+    /// title's buttons, best first. Titles: the menus reached in the player's language that play a title (or
+    /// move within the one playing: a pop-up's);
     /// Language: every menu reached in it; All: every menu, every language, reached or not.
     pub fn crawl(&self, scope: Scope) -> Crawl {
         let reached: Vec<&Reached> = match scope {
@@ -143,7 +155,7 @@ impl Disc {
         for r in reached {
             let Ok(menu) = self.menu(&r.stream.clip, r.stream.pid) else { continue };
             let links = crate::vm::links(&r.machine, &menu.composition);
-            if scope == Scope::Titles && !links.iter().any(|l| matches!(l.outcome, Outcome::Play { .. })) {
+            if scope == Scope::Titles && !links.iter().any(|l| plays(&l.outcome).is_some()) {
                 continue;
             }
             menus.push(CrawlMenu { stream: r.stream.clone(), path: r.path.clone(), reached: r.reached, links });
@@ -175,6 +187,25 @@ mod tests {
             reached: true,
             links,
         }
+    }
+
+    #[test]
+    fn a_jump_within_the_playlist_playing_answers_that_playlist() {
+        // Pushing Daisies' pop-up: Episodes, three buttons moving the Play All (4) to marks 0, 7 and 15; a
+        // jump with no playlist known (none playing) answers nothing
+        let link = |button: u16, playlist: Option<u32>, mark: u32| ButtonLink {
+            page: 3,
+            button,
+            outcome: Outcome::Link { playlist, item: None, mark: Some(mark) },
+            then: vec![],
+        };
+        let titles = rank(&[menu("00006", 4, vec![link(1, Some(4), 0), link(3, Some(4), 7), link(5, Some(4), 15)])]);
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].playlist, 4);
+        let marks: Vec<_> = titles[0].buttons.iter().map(|p| (p.button, p.mark)).collect();
+        assert_eq!(marks, [(1, Some(0)), (3, Some(7)), (5, Some(15))]);
+        assert!(rank(&[menu("00006", 4, vec![link(1, None, 7)])]).is_empty());
+        assert_eq!(plays(&Outcome::PopUpOff), None);
     }
 
     #[test]

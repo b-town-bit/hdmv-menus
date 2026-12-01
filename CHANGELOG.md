@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.7 (2026-12-01)
+
+- A jump within the playlist playing (`LinkMK`, `LinkPI`) says which playlist it moves in: the `link` outcome's
+  new `playlist`, the one playing when the button is pressed (a pop-up's: the playlist it shows over), or none.
+  The player's chapter or play item register follows it, as for a playlist started there.
+- A crawl plan's `titles` scope keeps a menu whose buttons only move within the playlist playing, and its
+  `titles` list those buttons under that playlist, from their mark or play item. Pushing Daisies' pop-up: its
+  Episodes buttons move the Play All under it to each episode's first chapter; the menu was left out of the plan
+  as playing nothing. `crawl::plays` says what any outcome plays.
+
 ## 0.1.6 (2026-11-30)
 
 - Python: a `Disc` can be used from any thread, one call at a time (each waits for the one before, with Python's

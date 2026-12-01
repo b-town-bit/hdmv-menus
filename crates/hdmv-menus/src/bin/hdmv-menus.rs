@@ -165,7 +165,10 @@ fn describe(o: &Outcome) -> String {
             }
             s
         }
-        Outcome::Link { item, mark } => format!("moves within the playlist (item {item:?}, mark {mark:?})"),
+        Outcome::Link { playlist, item, mark } => match playlist {
+            Some(p) => format!("moves within {p:05} (item {item:?}, mark {mark:?})"),
+            None => format!("moves within the playlist (item {item:?}, mark {mark:?})"),
+        },
         Outcome::Page { page, button } => match (page, button) {
             (Some(p), Some(b)) => format!("page {p}, button {b}"),
             (Some(p), None) => format!("page {p}"),
