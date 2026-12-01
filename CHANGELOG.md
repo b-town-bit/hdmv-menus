@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 (2026-11-30)
 
 - Python: a `Disc` can be used from any thread, one call at a time (each waits for the one before, with Python's
   other threads running meanwhile). An app can open and unlock a disc once and keep it while the disc is in, its
