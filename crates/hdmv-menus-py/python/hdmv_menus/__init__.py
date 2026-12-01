@@ -138,7 +138,8 @@ class Disc:
     def links(self, menu):
         """What every button of a menu does, each pressed while the menu shows (a pop-up: its film
         playing): [{"page", "button", "outcome": {"kind": "play", "playlist", "title", ...} or
-        {"kind": "page", "page", "button"}, {"kind": "pop_up_off"}, ...}]."""
+        {"kind": "link", "playlist", "item", "mark"} (a move within the playlist playing: that playlist, or
+        None) or {"kind": "page", "page", "button"}, {"kind": "pop_up_off"}, ...}]."""
         return json.loads(self._native.links_json(menu._native))
 
     def explore(self):
