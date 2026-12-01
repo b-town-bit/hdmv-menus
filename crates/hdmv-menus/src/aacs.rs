@@ -68,6 +68,12 @@ impl Decrypt for Decryptor {
     }
 }
 
+// SAFETY: a Decryptor may move to another thread: its handle is the library's own heap state for one disc, tied
+// to no thread (libaacs, and libmmbd's, which talks to a MakeMKV process of its own over a pipe), and the loaded
+// library and its functions are plain addresses. Not Sync: the library isn't made for two calls at once on one
+// handle, so it's used from one thread at a time (a caller sharing a disc between threads locks it).
+unsafe impl Send for Decryptor {}
+
 impl Drop for Decryptor {
     fn drop(&mut self) {
         unsafe { (self.close)(self.handle) }

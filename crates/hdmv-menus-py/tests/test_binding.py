@@ -39,8 +39,8 @@ def clip(segments, pid=0x1400):
     return bytes(out)
 
 
-@pytest.fixture
-def disc(tmp_path):
+def made_disc(tmp_path):
+    """The test disc's folders written under tmp_path, and opened."""
     stream = tmp_path / "BDMV" / "STREAM"
     stream.mkdir(parents=True)
     call = bytes([0x21, 0x83, 0, 0]) + struct.pack(">II", 31, 0)
@@ -49,6 +49,11 @@ def disc(tmp_path):
     segs = [segment(0x14, pal), segment(0x15, obj), segment(0x18, composition([(5, 10, 20, [call]), (6, 10, 60)])), segment(0x80, b"")]
     (stream / "00072.m2ts").write_bytes(clip(segs))
     return hdmv_menus.Disc(tmp_path)
+
+
+@pytest.fixture
+def disc(tmp_path):
+    return made_disc(tmp_path)
 
 
 def test_a_menu_clip_read_through_python(disc):
@@ -139,3 +144,29 @@ def test_a_menu_stream_that_wont_read_is_kept_and_in_the_crawl_plan(disc, tmp_pa
     [got] = disc.crawl()["unreadable"]
     assert (got["clip"], got["pid"], got["kind"]) == ("00099", 0x1400, "read")
     assert got["os_error"] and got["error"]
+
+
+def test_a_disc_opened_on_one_thread_is_used_from_others(tmp_path):
+    """A disc opened (unlocked) once, by an app's scan, and used later from another thread (its Detect titles):
+    each call waits its turn, none overlap, and Python's other threads run meanwhile (no call holds them up)."""
+    import threading
+    opened = {}
+    t = threading.Thread(target=lambda: opened.setdefault("disc", made_disc(tmp_path)))
+    t.start()
+    t.join()
+    d = opened["disc"]
+    got, errors = [], []
+
+    def use():
+        try:
+            for _ in range(20):
+                got.append(d.menu("00072").pages[0])
+                d.crawl()
+        except Exception as e:            # (any thread's failure fails the test)
+            errors.append(e)
+    workers = [threading.Thread(target=use) for _ in range(4)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    assert not errors and len(got) == 80
