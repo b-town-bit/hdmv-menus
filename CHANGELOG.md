@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Python: a `Disc` can be used from any thread, one call at a time (each waits for the one before, with Python's
+  other threads running meanwhile). An app can open and unlock a disc once and keep it while the disc is in, its
+  scan on one thread and a later step on another; before, a `Disc` used off the thread that opened it panicked
+  ("unsendable"). Rust: `aacs::Decryptor` is `Send` (not `Sync`: one call at a time on its handle).
+
 ## 0.1.5 (2026-11-30)
 
 - A menu stream that couldn't be decoded is kept by the disc, like one that could: asked for again (by

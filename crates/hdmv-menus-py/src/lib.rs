@@ -3,6 +3,7 @@
 //! (python/hdmv_menus) turns these into plain objects.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -29,10 +30,10 @@ fn picture<'py>(py: Python<'py>, img: &hdmv_menus::ig::Image) -> Picture<'py> {
     (img.width, img.height, PyBytes::new(py, &img.rgba))
 }
 
-/// A value carried through `Python::detach`, which wants what it runs to be `Send`: a disc isn't (its
-/// decoded menus are kept in a `RefCell`, its decryptor holds the library's handle). Sound here: `detach`
-/// runs its closure on the calling thread, only letting Python's other threads (the app's window) run
-/// meanwhile, and `Disc` is `unsendable`, so nothing else can reach it while the lock is released.
+/// A value carried through `Python::detach`, which wants what it runs and returns to be `Send`: what a disc
+/// gives back isn't always (a decoded menu borrows nothing, but an error or a plan is built on this thread).
+/// Sound here: `detach` runs its closure on the calling thread, only letting Python's other threads run meanwhile,
+/// so the value is made and used on one thread.
 struct OnThisThread<T>(T);
 
 // SAFETY: see OnThisThread: the value never leaves the thread that made it.
@@ -48,11 +49,44 @@ impl<T> OnThisThread<T> {
     }
 }
 
+/// A disc as this binding opens it, free to move between threads: everything in a `hdmv_menus::Disc` may but its
+/// decryptor, a `Box<dyn Decrypt>` (not `Send` in general), and the only one this binding ever gives it is an
+/// `aacs::Decryptor`, which is (asserted below). Its caches (`RefCell`s) and the library's handle are only ever
+/// reached through `Disc`'s mutex, one call at a time.
+struct Shared(hdmv_menus::Disc);
+
+// SAFETY: see Shared.
+unsafe impl Send for Shared {}
+
+const _: () = {
+    const fn sendable<T: Send>() {}
+    sendable::<hdmv_menus::aacs::Decryptor>()
+};
+
 /// A Blu-ray (a drive, or a copy of its folders). aacs: a libaacs-compatible library you have, for an
-/// encrypted disc.
-#[pyclass(unsendable, module = "hdmv_menus._native")]
+/// encrypted disc. Usable from any thread, one call at a time (each waits for the one before): opened once,
+/// unlocked once, and kept by an app for as long as the disc is in.
+#[pyclass(module = "hdmv_menus._native")]
 struct Disc {
-    inner: hdmv_menus::Disc,
+    inner: Mutex<Shared>,
+}
+
+impl Disc {
+    /// f on the disc, with Python's lock released first and the disc's taken after: a call waiting its turn holds
+    /// up no other Python thread (the lock the other way round, one waiting with Python's held, would never be let
+    /// go: the call ahead of it needs Python's lock back to finish).
+    fn with<T, F>(&self, py: Python<'_>, f: F) -> T
+    where
+        F: FnOnce(&hdmv_menus::Disc) -> T,
+    {
+        let shared = OnThisThread(&self.inner);
+        let f = OnThisThread(f);
+        py.detach(move || {
+            let guard = shared.get().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            OnThisThread((f.into())(&guard.0))
+        })
+        .into()
+    }
 }
 
 #[pymethods]
@@ -71,34 +105,26 @@ impl Disc {
                 hdmv_menus::Disc::open(&root, decrypt)
             })())
         });
-        Ok(Disc { inner: opened.into().map_err(error)? })
+        Ok(Disc { inner: Mutex::new(Shared(opened.into().map_err(error)?)) })
     }
 
-    fn index_json(&self) -> PyResult<String> {
-        json(&self.inner.index)
+    fn index_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |d| json(&d.index))
     }
 
-    fn objects_json(&self) -> PyResult<String> {
-        json(&self.inner.objects)
+    fn objects_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |d| json(&d.objects))
     }
 
     fn menus_json(&self, py: Python<'_>) -> PyResult<String> {
-        let disc = OnThisThread(&self.inner);
-        py.detach(move || {
-            OnThisThread(
-                disc.get().menus().map_err(|e| e.to_string()).and_then(|m| serde_json::to_string(&m).map_err(|e| e.to_string())),
-            )
-        })
-        .into()
-        .map_err(PyValueError::new_err)
+        self.with(py, |d| d.menus().map_err(|e| e.to_string()).and_then(|m| serde_json::to_string(&m).map_err(|e| e.to_string())))
+            .map_err(PyValueError::new_err)
     }
 
     /// A menu stream, decoded (a film's own stream read to its first whole menu: seconds, the lock released).
     #[pyo3(signature = (clip, pid = 0x1400))]
     fn menu(&self, py: Python<'_>, clip: &str, pid: u16) -> PyResult<Menu> {
-        let disc = OnThisThread(&self.inner);
-        let name = clip.to_string();
-        let got = py.detach(move || OnThisThread(disc.get().menu(&name, pid))).into();
+        let got = self.with(py, |d| d.menu(clip, pid));
         Ok(Menu { inner: got.map_err(error)?, clip: clip.to_string(), pid })
     }
 
@@ -107,29 +133,19 @@ impl Disc {
     /// the lock released).
     #[pyo3(signature = (clip, offset = 0, length = 16 << 20))]
     fn read_clip<'py>(&self, py: Python<'py>, clip: &str, offset: u64, length: usize) -> PyResult<Bound<'py, PyBytes>> {
-        let disc = OnThisThread(&self.inner);
-        let name = clip.to_string();
-        let got = py.detach(move || OnThisThread(disc.get().read_clip(&name, offset, length))).into();
+        let got = self.with(py, |d| d.read_clip(clip, offset, length));
         Ok(PyBytes::new(py, &got.map_err(error)?))
     }
 
     /// What every button of a menu does, as JSON ([{"page", "button", "outcome"}]), each pressed while the
     /// menu shows.
     fn links_json(&self, py: Python<'_>, menu: &Menu) -> PyResult<String> {
-        let disc = OnThisThread(&self.inner);
-        let (clip, pid, inner) = (menu.clip.clone(), menu.pid, OnThisThread(&menu.inner));
-        let links = py.detach(move || {
-            let d = disc.get();
-            OnThisThread(d.links(&d.stream(&clip, pid), inner.get()))
-        });
-        json(links.get())
+        self.with(py, |d| json(&d.links(&d.stream(&menu.clip, menu.pid), &menu.inner)))
     }
 
     /// Every menu stream the disc can get to, and how: JSON, [{"stream", "path", "reached"}].
     fn explore_json(&self, py: Python<'_>) -> PyResult<String> {
-        let disc = OnThisThread(&self.inner);
-        let got = py.detach(move || OnThisThread(disc.get().explore()));
-        json(got.get())
+        self.with(py, |d| json(&d.explore()))
     }
 
     /// A crawl plan: JSON, {"scope", "menus": [{"stream", "path", "reached", "links"}], "titles":
@@ -140,25 +156,27 @@ impl Disc {
     #[pyo3(signature = (scope = "titles"))]
     fn crawl_json(&self, py: Python<'_>, scope: &str) -> PyResult<String> {
         let scope: hdmv_menus::Scope = scope.parse().map_err(PyValueError::new_err)?;
-        let disc = OnThisThread(&self.inner);
         // (the first play run, every menu explored and its buttons pressed: seconds, the lock released)
-        let got = py.detach(move || OnThisThread(disc.get().crawl(scope)));
-        json(got.get())
+        self.with(py, |d| json(&d.crawl(scope)))
     }
 
     /// What the first play does, event by event, each playlist let play out: JSON, a list of outcomes.
-    fn trace_json(&self) -> PyResult<String> {
-        let mut m = self.inner.machine();
-        let mut events = vec![m.first_play()];
-        while events.len() < hdmv_menus::vm::SHOW_LIMIT {
-            match events.last() {
-                Some(
-                    hdmv_menus::vm::Outcome::Play { .. } | hdmv_menus::vm::Outcome::Link { .. } | hdmv_menus::vm::Outcome::Resume,
-                ) => events.push(m.go()),
-                _ => break,
+    fn trace_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |d| {
+            let mut m = d.machine();
+            let mut events = vec![m.first_play()];
+            while events.len() < hdmv_menus::vm::SHOW_LIMIT {
+                match events.last() {
+                    Some(
+                        hdmv_menus::vm::Outcome::Play { .. }
+                        | hdmv_menus::vm::Outcome::Link { .. }
+                        | hdmv_menus::vm::Outcome::Resume,
+                    ) => events.push(m.go()),
+                    _ => break,
+                }
             }
-        }
-        json(&events)
+            json(&events)
+        })
     }
 }
 
