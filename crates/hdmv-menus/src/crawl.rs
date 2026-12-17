@@ -177,6 +177,7 @@ mod tests {
             button,
             outcome: Outcome::Play { playlist, item: None, mark, title: None, object: None },
             then: vec![],
+            java: None,
         }
     }
 
@@ -198,6 +199,7 @@ mod tests {
             button,
             outcome: Outcome::Link { playlist, item: None, mark: Some(mark) },
             then: vec![],
+            java: None,
         };
         let titles = rank(&[menu("00006", 4, vec![link(1, Some(4), 0), link(3, Some(4), 7), link(5, Some(4), 15)])]);
         assert_eq!(titles.len(), 1);

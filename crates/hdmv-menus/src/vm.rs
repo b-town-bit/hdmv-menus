@@ -51,8 +51,9 @@ pub enum Outcome {
 /// What a button does, pressed: its page, its id, and the outcome; one that plays a playlist from its
 /// start, the playlists its programs play after it, in turn, each let play to its end (`then`: a Play All
 /// that plays the first episode's own playlist and goes on to the next, Chuck's), until one comes round
-/// again or nothing more plays (as far as THEN_LIMIT). A jump into a playlist at a mark or a play item (a
-/// chapter) has none.
+/// again or nothing more plays (as far as THEN_LIMIT), and the Java title they go on to, if they do
+/// (`java`: Serenity's language buttons each play a clip in that language, then jump to its Java main
+/// menu). A jump into a playlist at a mark or a play item (a chapter) has neither.
 #[derive(Debug, Clone, Serialize)]
 pub struct ButtonLink {
     pub page: u8,
@@ -60,6 +61,23 @@ pub struct ButtonLink {
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub then: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub java: Option<JavaTitle>,
+}
+
+/// A title that runs Java (BD-J), gone on to: its number, and its JAR's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JavaTitle {
+    pub title: u32,
+    pub jar: String,
+}
+
+/// What plays after a playlist, as the programs go on ([`Machine::run_after`]): the playlists, in turn, and
+/// the Java title they end up in, if they do.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct After {
+    pub then: Vec<u32>,
+    pub java: Option<JavaTitle>,
 }
 
 /// Playlists followed after a button's own, at most.
@@ -395,8 +413,14 @@ impl Machine {
     /// turn, until one comes round again (the menu's loop, or `first`) or nothing more plays, as far as
     /// THEN_LIMIT.
     pub fn played_after(&mut self, first: u32) -> Vec<u32> {
+        self.run_after(first).then
+    }
+
+    /// played_after, and the Java title the programs go on to once those playlists have played, if they do
+    /// (not followed further: a Java title's code isn't run).
+    pub fn run_after(&mut self, first: u32) -> After {
         let mut seen = vec![first];
-        let mut out = Vec::new();
+        let mut out = After::default();
         let mut outcome = self.go();
         for _ in 0..THEN_LIMIT {
             match outcome {
@@ -405,10 +429,14 @@ impl Machine {
                         break;
                     }
                     seen.push(playlist);
-                    out.push(playlist);
+                    out.then.push(playlist);
                     outcome = self.go();
                 }
                 Outcome::Link { .. } | Outcome::Resume => outcome = self.go(),
+                Outcome::Bdj { title, jar } => {
+                    out.java = Some(JavaTitle { title, jar });
+                    break;
+                }
                 _ => break,
             }
         }
@@ -517,11 +545,11 @@ pub fn links(start: &Machine, composition: &crate::ig::Composition) -> Vec<Butto
             // (what plays after it: only for a playlist played from its start, as a Play All plays it; a jump
             // into one at a mark or a play item, a chapter's, goes on with the film's own program, and following
             // that for each of a film's dozens of chapter buttons took Order of the Phoenix minutes)
-            let then = match outcome {
-                Outcome::Play { playlist, item: None, mark: None, .. } => machine.played_after(playlist),
-                _ => Vec::new(),
+            let After { then, java } = match outcome {
+                Outcome::Play { playlist, item: None, mark: None, .. } => machine.run_after(playlist),
+                _ => After::default(),
             };
-            out.push(ButtonLink { page: page.id, button: button.id, outcome, then });
+            out.push(ButtonLink { page: page.id, button: button.id, outcome, then, java });
         }
     }
     out
@@ -602,6 +630,23 @@ mod tests {
         let b = button(1, vec![set(4076, 2), call_title(4076)]);
         assert!(matches!(m.press(0, &b), Outcome::Play { playlist: 71, .. }));
         assert_eq!(m.played_after(71), vec![72, 73, 120]); // (the menu's loop once: then it comes round again)
+    }
+
+    #[test]
+    fn a_title_that_plays_a_clip_then_jumps_to_java_says_which_java_title() {
+        // Serenity's language menu: each button runs a title that plays a clip in its language (70), then
+        // jumps to title 25, Java, the disc's main menu
+        let objects = vec![object(vec![play_value(70), jump_title(25)])];
+        let mut titles = vec![Entry::None; 24];
+        titles[14] = Entry::Hdmv { object: 0 };
+        titles.push(Entry::Bdj { jar: "00001".into() });
+        let index = Index { first_play: Entry::None, top_menu: Entry::None, titles };
+        let mut m = Machine::new(Arc::new(Programs { index: Some(index), objects }));
+        let b = button(10, vec![jump_title(15)]);
+        assert!(matches!(m.press(0, &b), Outcome::Play { playlist: 70, .. }));
+        let after = m.run_after(70);
+        assert!(after.then.is_empty());
+        assert_eq!(after.java, Some(JavaTitle { title: 25, jar: "00001".into() }));
     }
 
     #[test]
