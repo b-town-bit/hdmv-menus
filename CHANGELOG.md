@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 (2026-12-17)
 
 - A button's link says which Java (BD-J) title its programs go on to after the playlists it plays (`java`: its
   title and JAR), where before the run stopped there with nothing said. Serenity's language menu: each button
-  plays a clip in its language, then jumps to title 25, the disc's Java main menu. `Machine::run_after` gives
-  both what plays after and that title; `ButtonLink` has the new field `java`.
+  plays a clip in its language, then jumps to that language's Java main menu (titles 25-32). `Machine::run_after`
+  gives both what plays after and that title. Rust: `ButtonLink` has the new field `java`, so code that builds
+  one by hand needs it too.
 
 ## 0.1.7 (2026-12-01)
 
